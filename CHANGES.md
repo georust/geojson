@@ -6,6 +6,8 @@
 
 * re-export `serde_json::Error` as `MalformedGeoJsonError`
   * <https://github.com/georust/geojson/pull/276>
+* Fix `FeatureWriter` writing invalid JSON when it finishes after foreign members but no features
+  * <https://github.com/georust/geojson/pull/285>
 * Reject positions with fewer than two elements in every geometry type, not just `Point`,
   so converting parsed geometries to `geo_types` no longer panics
   * <https://github.com/georust/geojson/pull/282>
