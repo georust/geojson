@@ -2,6 +2,8 @@
 
 ## UNRELEASED
 
+* Add the optional `preserve_order` feature for GeoJSON object maps.
+
 * re-export `serde_json::Error` as `MalformedGeoJsonError`
   * <https://github.com/georust/geojson/pull/276>
 * BREAKING: Add `no_std` support (requires `alloc`). The new `std` feature, enabled by default, gates
@@ -18,6 +20,9 @@
   geojson = { version = "2", default-features = false, features = ["std"] }
   ```
   * <https://github.com/georust/geojson/pull/278>
+* Reject positions with fewer than two elements in every geometry type, not just `Point`,
+  so converting parsed geometries to `geo_types` no longer panics
+  * <https://github.com/georust/geojson/pull/282>
 
 ## v1.0.0 - 2025-03-16
 

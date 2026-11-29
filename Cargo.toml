@@ -12,11 +12,12 @@ edition = "2024"
 
 [features]
 default = ["std", "geo-types"]
+preserve_order = ["serde_json/preserve_order"]
 std = ["serde/std", "serde_json/std", "thiserror/std", "log/std", "geo-types?/std"]
 
 [dependencies]
 serde = { version = "~1.0", default-features = false, features = ["derive", "alloc"] }
-serde_json = { version = "~1.0", default-features = false, features = ["alloc"] }
+serde_json = { version = "~1.0.113", default-features = false, features = ["alloc"] }
 geo-types = { version = "0.7.13", default-features = false, features = ["serde"], optional = true }
 thiserror = { version = "2.0.6", default-features = false }
 log = { version = "0.4.17", default-features = false }
