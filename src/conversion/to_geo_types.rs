@@ -330,7 +330,20 @@ fn create_geo_line_string<T>(line_type: &LineStringType) -> Result<geo_types::Li
 where
     T: CoordFloat,
 {
-    try_map_slice(line_type, create_geo_coordinate).map(geo_types::LineString)
+    let mut short_len = None;
+    let coords = line_type
+        .iter()
+        .map(|position| {
+            create_geo_coordinate(position).unwrap_or_else(|_| {
+                short_len.get_or_insert(position.len());
+                geo_types::Coord::zero()
+            })
+        })
+        .collect();
+    match short_len {
+        Some(len) => Err(Error::PositionTooShort(len)),
+        None => Ok(geo_types::LineString(coords)),
+    }
 }
 
 fn create_geo_multi_line_string<T>(
