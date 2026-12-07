@@ -113,10 +113,12 @@ where
 
     fn try_from(value: &GeometryValue) -> Result<Self> {
         match value {
-            GeometryValue::GeometryCollection { geometries } => {
-                try_map_slice(geometries, |geometry| (&geometry.value).try_into())
-                    .map(geo_types::GeometryCollection)
-            }
+            GeometryValue::GeometryCollection { geometries } => try_map_slice(
+                geometries,
+                |geometry| (&geometry.value).try_into(),
+                || geo_types::Geometry::GeometryCollection(geo_types::GeometryCollection::empty()),
+            )
+            .map(geo_types::GeometryCollection),
             other => Err(mismatch_geom_err("GeometryCollection", other)),
         }
     }
@@ -285,18 +287,27 @@ where
     }
 }
 
-/// Apply `f` to each item of `items` and stop at the first error.
-///
-/// The output `Vec` is allocated at its final length. Collecting into a `Result<Vec<_>>` does
-/// not do this: `collect` wraps the iterator in an adapter that can stop at the first error, so
-/// the size hint of the adapter has a lower bound of zero. The `Vec` then starts at a small
-/// capacity and grows.
-fn try_map_slice<I, O>(items: &[I], f: impl Fn(&I) -> Result<O>) -> Result<Vec<O>> {
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        out.push(f(item)?);
+/// Apply `f` to each item of `items`, returning the first error if any item fails.
+fn try_map_slice<I, O>(
+    items: &[I],
+    f: impl Fn(&I) -> Result<O>,
+    placeholder: impl Fn() -> O,
+) -> Result<Vec<O>> {
+    // Not stopping early keeps this an exact-length collect, which skips per-item capacity checks.
+    let mut first_err = None;
+    let out = items
+        .iter()
+        .map(|item| {
+            f(item).unwrap_or_else(|err| {
+                first_err.get_or_insert(err);
+                placeholder()
+            })
+        })
+        .collect();
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(out),
     }
-    Ok(out)
 }
 
 fn create_geo_coordinate<T>(point_type: &PointType) -> Result<geo_types::Coord<T>>
@@ -323,14 +334,18 @@ fn create_geo_multi_point<T>(multi_point_type: &[PointType]) -> Result<geo_types
 where
     T: CoordFloat,
 {
-    try_map_slice(multi_point_type, create_geo_point).map(geo_types::MultiPoint)
+    try_map_slice(multi_point_type, create_geo_point, || {
+        geo_types::Point(geo_types::Coord::zero())
+    })
+    .map(geo_types::MultiPoint)
 }
 
 fn create_geo_line_string<T>(line_type: &LineStringType) -> Result<geo_types::LineString<T>>
 where
     T: CoordFloat,
 {
-    try_map_slice(line_type, create_geo_coordinate).map(geo_types::LineString)
+    try_map_slice(line_type, create_geo_coordinate, geo_types::Coord::zero)
+        .map(geo_types::LineString)
 }
 
 fn create_geo_multi_line_string<T>(
@@ -339,7 +354,12 @@ fn create_geo_multi_line_string<T>(
 where
     T: CoordFloat,
 {
-    try_map_slice(multi_line_type, create_geo_line_string).map(geo_types::MultiLineString)
+    try_map_slice(
+        multi_line_type,
+        create_geo_line_string,
+        geo_types::LineString::empty,
+    )
+    .map(geo_types::MultiLineString)
 }
 
 fn create_geo_polygon<T>(polygon_type: &PolygonType) -> Result<geo_types::Polygon<T>>
@@ -349,9 +369,13 @@ where
     let (exterior, interiors) = match polygon_type.split_first() {
         Some((exterior, interiors)) => (
             create_geo_line_string(exterior)?,
-            try_map_slice(interiors, create_geo_line_string)?,
+            try_map_slice(
+                interiors,
+                create_geo_line_string,
+                geo_types::LineString::empty,
+            )?,
         ),
-        None => (geo_types::LineString(vec![]), vec![]),
+        None => (geo_types::LineString::empty(), vec![]),
     };
 
     Ok(geo_types::Polygon::new(exterior, interiors))
@@ -363,7 +387,12 @@ fn create_geo_multi_polygon<T>(
 where
     T: CoordFloat,
 {
-    try_map_slice(multi_polygon_type, create_geo_polygon).map(geo_types::MultiPolygon)
+    try_map_slice(
+        multi_polygon_type,
+        create_geo_polygon,
+        geo_types::Polygon::empty,
+    )
+    .map(geo_types::MultiPolygon)
 }
 
 fn mismatch_geom_err(expected_type: &'static str, found: &GeometryValue) -> Error {
