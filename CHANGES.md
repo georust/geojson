@@ -6,6 +6,20 @@
 
 * re-export `serde_json::Error` as `MalformedGeoJsonError`
   * <https://github.com/georust/geojson/pull/276>
+* BREAKING: Add `no_std` support (requires `alloc`). The new `std` feature, enabled by default, gates
+  the `std::io`-based APIs: `FeatureReader`, `FeatureWriter`, `GeoJson::from_reader`, the
+  reader/writer functions in `de` and `ser`, and `Error::Io`. Use `default-features = false` for
+  `no_std`.
+
+  If you already use `default-features = false` (e.g. to drop `geo-types`), add the `std` feature to
+  keep these APIs:
+  ```toml
+  # BEFORE
+  geojson = { version = "1", default-features = false }
+  # AFTER
+  geojson = { version = "2", default-features = false, features = ["std"] }
+  ```
+  * <https://github.com/georust/geojson/pull/278>
 * Reject positions with fewer than two elements in every geometry type, not just `Point`,
   so converting parsed geometries to `geo_types` no longer panics
   * <https://github.com/georust/geojson/pull/282>
