@@ -2,6 +2,10 @@
 
 ## UNRELEASED
 
+* Stream the top-level `features` array even when a bounding box or foreign member
+  comes first. Empty arrays now yield no features.
+  * <https://github.com/georust/geojson/issues/207>
+
 * Add the optional `preserve_order` feature for GeoJSON object maps.
 
 * re-export `serde_json::Error` as `MalformedGeoJsonError`
