@@ -96,26 +96,14 @@ impl<R: io::Read, D> FeatureIterator<'_, R, D> {
             return Err(invalid().into());
         }
         loop {
-            let mut byte = self.next_non_whitespace()?;
-            let is_features = if byte == b'"' {
-                let key = self.read_json::<Field>(byte)?;
-                byte = self.next_non_whitespace()?;
-                matches!(key, Field::Features)
-            } else {
-                // Older callers also use unquoted field names.
-                let mut key = String::new();
-                while byte.is_ascii_alphanumeric() || byte == b'_' {
-                    key.push(char::from(byte));
-                    byte = self.next_non_whitespace()?;
-                }
-                key == "features"
-            };
-            if byte != b':' {
+            let byte = self.next_non_whitespace()?;
+            let key = self.read_json::<Field>(byte)?;
+            if self.next_non_whitespace()? != b':' {
                 return Err(invalid().into());
             }
 
             let value = self.next_non_whitespace()?;
-            if is_features {
+            if matches!(key, Field::Features) {
                 if value != b'[' {
                     return Err(invalid().into());
                 }
@@ -309,7 +297,7 @@ mod tests {
             "metadata": {"features":[{"type":"Feature","geometry":null,"properties":{}}]},
             "note": "escaped \"features\": [",
             "version": 1.5,
-            "featu\u0072es": [
+            "features": [
                 {"type":"Feature","geometry":null,"properties":{"name":"first"}},
                 {"type":"Feature","geometry":null,"properties":{"name":"second"}}
             ],
@@ -326,6 +314,16 @@ mod tests {
     }
 
     #[test]
+    fn recognizes_escaped_features_key() {
+        let input = br#"{"featu\u0072es":[{"type":"Feature","geometry":null,"properties":{}}]}"#;
+        let features = crate::FeatureReader::from_reader(&input[..])
+            .features()
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(features.len(), 1);
+    }
+
+    #[test]
     fn empty_features_after_foreign_array() {
         let input = br#"{"type":"FeatureCollection","extra":[1,2],"features":[ ]}"#;
         let mut features = crate::FeatureReader::from_reader(&input[..]).features();
@@ -335,6 +333,7 @@ mod tests {
 
     #[test]
     fn reports_missing_features_instead_of_reading_coordinates() {
+        // Try to parse a Feature as a FeatureCollection.
         let input = br#"{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{}}"#;
         let mut features = crate::FeatureReader::from_reader(&input[..]).features();
         let err = features.next().unwrap().unwrap_err();
@@ -376,8 +375,8 @@ mod tests {
         fn type_field_before_features_field() {
             let type_first = r#"
               {
-                type: "FeatureCollection",
-                features: [
+                "type": "FeatureCollection",
+                "features": [
                   {
                     "type": "Feature",
                     "geometry": {
@@ -408,7 +407,7 @@ mod tests {
         fn features_field_before_type_field() {
             let type_first = r#"
               {
-                features: [
+                "features": [
                   {
                     "type": "Feature",
                     "geometry": {
@@ -426,7 +425,7 @@ mod tests {
                     "properties": { }
                   }
                 ],
-                type: "FeatureCollection"
+                "type": "FeatureCollection"
               }
             "#;
             let features: Vec<Feature> =
