@@ -16,7 +16,7 @@
 use crate::{Feature, Result};
 
 use serde::Deserialize;
-use std::io;
+use std::io::{self, Read};
 use std::marker::PhantomData;
 
 // TODO: Eventually make this private - and expose only FeatureReader.
@@ -59,45 +59,105 @@ impl<R, D> FeatureIterator<'_, R, D> {
     }
 }
 
-impl<R, D> FeatureIterator<'_, R, D>
-where
-    R: io::Read,
-{
-    fn seek_to_next_feature(&mut self) -> Result<bool> {
-        let mut next_bytes = [0];
+impl<R: io::Read, D> FeatureIterator<'_, R, D> {
+    fn next_non_whitespace(&mut self) -> Result<u8> {
+        let mut byte = [0];
         loop {
-            self.reader.read_exact(&mut next_bytes)?;
-            let next_byte = next_bytes[0] as char;
-            if next_byte.is_whitespace() {
-                continue;
+            self.reader.read_exact(&mut byte)?;
+            if !byte[0].is_ascii_whitespace() {
+                return Ok(byte[0]);
+            }
+        }
+    }
+
+    fn read_json<'de, T: Deserialize<'de>>(&mut self, first: u8) -> Result<T> {
+        let prefix = [first];
+        let reader = prefix.as_slice().chain(&mut self.reader);
+        Ok(T::deserialize(&mut serde_json::Deserializer::from_reader(
+            reader,
+        ))?)
+    }
+
+    fn seek_to_features(&mut self) -> Result<()> {
+        #[derive(Deserialize)]
+        #[serde(field_identifier, rename_all = "lowercase")]
+        enum Field {
+            Features,
+            #[serde(other)]
+            Other,
+        }
+        let invalid = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected a top-level features array",
+            )
+        };
+        if self.next_non_whitespace()? != b'{' {
+            return Err(invalid().into());
+        }
+        loop {
+            let byte = self.next_non_whitespace()?;
+            let key = self.read_json::<Field>(byte)?;
+            if self.next_non_whitespace()? != b':' {
+                return Err(invalid().into());
             }
 
-            match (self.state, next_byte) {
-                (State::BeforeFeatures, '[') => {
-                    self.state = State::DuringFeatures;
-                    return Ok(true);
+            let value = self.next_non_whitespace()?;
+            if matches!(key, Field::Features) {
+                if value != b'[' {
+                    return Err(invalid().into());
                 }
-                (State::BeforeFeatures, _) => {
-                    continue;
-                }
-                (State::DuringFeatures, ',') => {
-                    return Ok(true);
-                }
-                (State::DuringFeatures, ']') => {
-                    self.state = State::AfterFeatures;
-                    return Ok(false);
-                }
-                (State::AfterFeatures, _) => {
-                    unreachable!("should not seek if we've already finished processing features")
-                }
-                _ => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!("next byte: {}", next_byte),
-                    )
-                    .into());
-                }
+                return Ok(());
             }
+
+            // Skip nested arrays, objects and strings without materializing them.
+            // A number parser can read one byte ahead, consuming the separator.
+            let separator = if value == b'-' || value.is_ascii_digit() {
+                let mut next = self.next_non_whitespace()?;
+                while matches!(next, b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-') {
+                    next = self.next_non_whitespace()?;
+                }
+                next
+            } else {
+                self.read_json::<serde::de::IgnoredAny>(value)?;
+                self.next_non_whitespace()?
+            };
+            if separator != b',' {
+                return Err(invalid().into());
+            }
+        }
+    }
+
+    fn next_feature<'de>(&mut self) -> Result<Option<D>>
+    where
+        D: Deserialize<'de>,
+    {
+        // Errors while seeking should be reported once. Resume iteration only
+        // when positioned at a feature, as before.
+        match std::mem::replace(&mut self.state, State::AfterFeatures) {
+            State::BeforeFeatures => {
+                self.seek_to_features()?;
+                let first = self.next_non_whitespace()?;
+                if first == b']' {
+                    return Ok(None);
+                }
+                self.state = State::DuringFeatures;
+                self.read_json(first).map(Some)
+            }
+            State::DuringFeatures => match self.next_non_whitespace()? {
+                b',' => {
+                    self.state = State::DuringFeatures;
+                    let mut de = serde_json::Deserializer::from_reader(&mut self.reader);
+                    D::deserialize(&mut de).map(Some).map_err(Into::into)
+                }
+                b']' => Ok(None),
+                other => Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("next byte: {}", char::from(other)),
+                )
+                .into()),
+            },
+            State::AfterFeatures => Ok(None),
         }
     }
 }
@@ -110,20 +170,7 @@ where
     type Item = Result<D>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        match self.seek_to_next_feature() {
-            Ok(true) => {}
-            Ok(false) => return None,
-            Err(err) => {
-                return Some(Err(err));
-            }
-        }
-
-        let de = serde_json::Deserializer::from_reader(&mut self.reader);
-        match de.into_iter().next() {
-            Some(Ok(v)) => Some(Ok(v)),
-            Some(Err(err)) => Some(Err(err.into())),
-            None => None,
-        }
+        self.next_feature().transpose()
     }
 }
 
@@ -229,6 +276,97 @@ mod tests {
         assert!(fi.next().is_none());
     }
 
+    #[test]
+    fn skips_bbox_before_features() {
+        let input = r#"{
+            "type":"FeatureCollection",
+            "bbox":[100.0, 0.0, 105.0, 1.0],
+            "features":[{"type":"Feature","geometry":null,"properties":{"name":"Dinagat"}}]
+        }"#;
+        let features = crate::FeatureReader::from_reader(input.as_bytes())
+            .features()
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(features.len(), 1);
+        assert_eq!(features[0].property("name"), Some(&json!("Dinagat")));
+    }
+
+    #[test]
+    fn only_streams_top_level_features() {
+        let input = r#"{
+            "metadata": {"features":[{"type":"Feature","geometry":null,"properties":{}}]},
+            "note": "escaped \"features\": [",
+            "version": 1.5,
+            "features": [
+                {"type":"Feature","geometry":null,"properties":{"name":"first"}},
+                {"type":"Feature","geometry":null,"properties":{"name":"second"}}
+            ],
+            "type":"FeatureCollection"
+        }"#;
+        let mut reader = input.as_bytes();
+        let first = crate::FeatureReader::from_reader(&mut reader)
+            .features()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.property("name"), Some(&json!("first")));
+        assert!(reader.starts_with(b","));
+    }
+
+    #[test]
+    fn recognizes_escaped_features_key() {
+        let input = br#"{"featu\u0072es":[{"type":"Feature","geometry":null,"properties":{}}]}"#;
+        let features = crate::FeatureReader::from_reader(&input[..])
+            .features()
+            .collect::<Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(features.len(), 1);
+    }
+
+    #[test]
+    fn empty_features_after_foreign_array() {
+        let input = br#"{"type":"FeatureCollection","extra":[1,2],"features":[ ]}"#;
+        let mut features = crate::FeatureReader::from_reader(&input[..]).features();
+        assert!(features.next().is_none());
+        assert!(features.next().is_none());
+    }
+
+    #[test]
+    fn reports_missing_features_instead_of_reading_coordinates() {
+        // Try to parse a Feature as a FeatureCollection.
+        let input = br#"{"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{}}"#;
+        let mut features = crate::FeatureReader::from_reader(&input[..]).features();
+        let err = features.next().unwrap().unwrap_err();
+        assert!(err.to_string().contains("features"));
+        assert!(features.next().is_none());
+    }
+
+    #[test]
+    fn skips_foreign_arrays_when_deserializing_records() {
+        #[derive(Deserialize)]
+        struct Record {
+            geometry: Geometry,
+            name: String,
+        }
+
+        let input = br#"{
+            "type": "FeatureCollection",
+            "extra": {"groups": [[0], [1]]},
+            "features": [{
+                "type": "Feature",
+                "geometry": {"type":"Point", "coordinates":[1,2]},
+                "properties": {"name":"first"}
+            }]
+        }"#;
+        let mut records = crate::FeatureReader::from_reader(&input[..])
+            .deserialize::<Record>()
+            .unwrap();
+        let record = records.next().unwrap().unwrap();
+        assert_eq!(record.name, "first");
+        assert_eq!(record.geometry, Geometry::new_point([1., 2.]));
+        assert!(records.next().is_none());
+    }
+
     mod field_ordering {
         use super::*;
         use crate::Feature;
@@ -237,8 +375,8 @@ mod tests {
         fn type_field_before_features_field() {
             let type_first = r#"
               {
-                type: "FeatureCollection",
-                features: [
+                "type": "FeatureCollection",
+                "features": [
                   {
                     "type": "Feature",
                     "geometry": {
@@ -269,7 +407,7 @@ mod tests {
         fn features_field_before_type_field() {
             let type_first = r#"
               {
-                features: [
+                "features": [
                   {
                     "type": "Feature",
                     "geometry": {
@@ -287,7 +425,7 @@ mod tests {
                     "properties": { }
                   }
                 ],
-                type: "FeatureCollection"
+                "type": "FeatureCollection"
               }
             "#;
             let features: Vec<Feature> =
