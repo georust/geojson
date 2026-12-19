@@ -2,6 +2,8 @@
 
 ## UNRELEASED
 
+* Omit `bbox` when constructing a `FeatureCollection` from an empty iterator.
+
 * Add the optional `preserve_order` feature for GeoJSON object maps.
 
 * re-export `serde_json::Error` as `MalformedGeoJsonError`
