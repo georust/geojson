@@ -233,7 +233,7 @@ impl FromIterator<Feature> for FeatureCollection {
             })
             .collect();
         FeatureCollection {
-            bbox,
+            bbox: bbox.filter(|bounds| !bounds.is_empty()),
             features,
             foreign_members: None,
         }
@@ -265,6 +265,16 @@ mod tests {
         let fc = FeatureCollection::new(features);
         assert_eq!(fc.features.len(), 2);
         assert_eq!(fc.bbox, Some(vec![-1., -1., -1., 11., 11., 11.]));
+    }
+
+    #[test]
+    fn empty_feature_collection_has_no_bbox() {
+        let fc = FeatureCollection::new([]);
+        assert_eq!(fc.bbox, None);
+        assert_eq!(
+            serde_json::to_value(&fc).unwrap(),
+            json!({"type": "FeatureCollection", "features": []})
+        );
     }
 
     fn feature_collection_json() -> String {
