@@ -2,6 +2,8 @@
 
 ## UNRELEASED
 
+* Avoid cloning geometries when converting borrowed GeoJSON collections to `geo-types`.
+
 * Add the optional `preserve_order` feature for GeoJSON object maps.
 
 * re-export `serde_json::Error` as `MalformedGeoJsonError`

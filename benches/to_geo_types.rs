@@ -35,6 +35,17 @@ fn benchmark_group(c: &mut Criterion) {
             b.iter(|| black_box(geo_types::GeometryCollection::<f64>::try_from(&geojson).unwrap()));
         });
 
+        let geometry_collection = include_str!("../tests/fixtures/geometry_collection.geojson")
+            .parse::<GeoJson>()
+            .unwrap();
+        c.bench_function("Convert GeometryCollection to geo-types", |b| {
+            b.iter(|| {
+                black_box(
+                    geo_types::GeometryCollection::<f64>::try_from(&geometry_collection).unwrap(),
+                )
+            });
+        });
+
         c.bench_function("Convert geometry values to geo-types", |b| {
             b.iter(|| {
                 for geometry in &geometries {

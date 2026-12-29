@@ -156,8 +156,7 @@ where
                 let gc = geo_types::Geometry::GeometryCollection(geo_types::GeometryCollection(
                     geometries
                         .iter()
-                        .cloned()
-                        .map(|geom| geom.try_into())
+                        .map(TryInto::try_into)
                         .collect::<Result<Vec<geo_types::Geometry<T>>>>()?,
                 ));
                 Ok(gc)
@@ -238,21 +237,19 @@ impl<T: CoordFloat> TryFrom<&GeoJson> for geo_types::GeometryCollection<T> {
                     .iter()
                     // Only pass on non-empty geometries
                     .filter_map(|feature| feature.geometry.as_ref())
-                    .map(|geometry| geometry.clone().try_into())
+                    .map(TryInto::try_into)
                     .collect::<Result<_>>()?,
             )),
             GeoJson::Feature(feature) => {
                 if let Some(geometry) = &feature.geometry {
-                    Ok(geo_types::GeometryCollection(vec![
-                        geometry.clone().try_into()?,
-                    ]))
+                    Ok(geo_types::GeometryCollection(vec![geometry.try_into()?]))
                 } else {
                     Ok(geo_types::GeometryCollection(vec![]))
                 }
             }
-            GeoJson::Geometry(geometry) => Ok(geo_types::GeometryCollection(vec![
-                geometry.clone().try_into()?,
-            ])),
+            GeoJson::Geometry(geometry) => {
+                Ok(geo_types::GeometryCollection(vec![geometry.try_into()?]))
+            }
         }
     }
 }
